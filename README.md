@@ -18,9 +18,10 @@ Vite proxies `/api` requests to Express on port 8787. Without an AI key, set `DE
 Connect this repository as a Web Service. The included render.yaml configures the build, `npm start`, and `/api/health`. Add `OPENAI_API_KEY` and the Paystack environment variables in Render. Keep Paystack secret keys server-side; never use a `VITE_` prefix for secrets.
 
 ## Paystack test setup
-1. Create monthly Pro and Agency plans in the Paystack **Test Mode** dashboard.
-2. Configure their plan codes as `PAYSTACK_PLAN_PRO_CODE` and `PAYSTACK_PLAN_AGENCY_CODE`.
-3. Add the test secret key as `PAYSTACK_SECRET_KEY`, set `PAYSTACK_CURRENCY` to the plan currency (default `NGN`), and set `APP_URL` to the public HTTPS ScopeSnap URL.
+1. Add your Paystack **TEST** secret key to `.env` as `PAYSTACK_SECRET_KEY` (never commit `.env`).
+2. Run `npm run paystack:create-plans` to create the USD $9/month Pro and $19/month Agency plans in the test integration. Copy the two plan codes printed by the script.
+3. Configure their plan codes as `PAYSTACK_PLAN_PRO_CODE` and `PAYSTACK_PLAN_AGENCY_CODE`.
+3. Add the test secret key as `PAYSTACK_SECRET_KEY`, set `PAYSTACK_CURRENCY=USD`, and set `APP_URL` to the public HTTPS ScopeSnap URL.
 4. Set the test webhook URL in Paystack to `https://YOUR-SCOPESNAP-DOMAIN/api/paystack/webhook`.
 5. Test checkout and verify the returned transaction reference using `GET /api/paystack/verify?reference=...`.
 
