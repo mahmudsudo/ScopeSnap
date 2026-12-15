@@ -19,13 +19,13 @@ Connect this repository as a Web Service. The included render.yaml configures th
 
 ## Paystack test setup
 1. Add your Paystack **TEST** secret key to `.env` as `PAYSTACK_SECRET_KEY` (never commit `.env`).
-2. Run `npm run paystack:create-plans` to create the USD $9/month Pro and $19/month Agency plans in the test integration. Copy the two plan codes printed by the script.
-3. Configure their plan codes as `PAYSTACK_PLAN_PRO_CODE` and `PAYSTACK_PLAN_AGENCY_CODE`.
-3. Add the test secret key as `PAYSTACK_SECRET_KEY`, set `PAYSTACK_CURRENCY=USD`, and set `APP_URL` to the public HTTPS ScopeSnap URL.
-4. Set the test webhook URL in Paystack to `https://YOUR-SCOPESNAP-DOMAIN/api/paystack/webhook`.
-5. Test checkout and verify the returned transaction reference using `GET /api/paystack/verify?reference=...`.
+2. Run `npm run paystack:create-plans` to create the NGN ₦15,000/month Pro and ₦30,000/month Agency plans in the test integration. Amounts are sent to Paystack in kobo. Copy the two plan codes printed by the script.
+3. Configure their plan codes as `PAYSTACK_PLAN_PRO_CODE` and `PAYSTACK_PLAN_AGENCY_CODE` in Render.
+4. Add the test secret key as `PAYSTACK_SECRET_KEY`, set `PAYSTACK_CURRENCY=NGN`, and set `APP_URL` to the public HTTPS ScopeSnap URL.
+5. Set the test webhook URL in Paystack to `https://YOUR-SCOPESNAP-DOMAIN/api/paystack/webhook`.
+6. Test checkout and verify the returned transaction reference using `GET /api/paystack/verify?reference=...`.
 
-The checkout endpoint accepts `{ "plan": "pro" | "agency", "email": "customer@example.com" }` at `POST /api/checkout` and returns a hosted Paystack authorization URL. The server verifies transaction status, currency and ScopeSnap metadata. The webhook validates Paystack's legacy `x-paystack-signature` using the configured secret key.
+The checkout endpoint accepts `{ "plan": "pro" | "agency", "email": "customer@example.com" }` at `POST /api/checkout` and returns a hosted Paystack authorization URL. The server verifies transaction status, currency and ScopeSnap metadata. The webhook validates Paystack's `x-paystack-signature` using the configured secret key.
 
 ## Environment
 - `OPENAI_API_KEY`: server-side AI provider key
@@ -33,7 +33,7 @@ The checkout endpoint accepts `{ "plan": "pro" | "agency", "email": "customer@ex
 - `OPENAI_BASE_URL`: optional compatible provider endpoint
 - `DEMO_MODE`: clearly labelled sample fallback
 - `PAYSTACK_SECRET_KEY`: Paystack test secret key during testing; live secret after approval
-- `PAYSTACK_CURRENCY`: subscription plan currency, defaults to NGN
+- `PAYSTACK_CURRENCY`: subscription plan currency; set to `NGN`
 - `PAYSTACK_PLAN_PRO_CODE`, `PAYSTACK_PLAN_AGENCY_CODE`: monthly Paystack plan codes
 - `APP_URL`: public HTTPS application URL used for payment callback
 
