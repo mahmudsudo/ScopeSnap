@@ -15,7 +15,7 @@ async function createPlan(name, amount) {
       description: 'ScopeSnap ' + name + ' monthly subscription',
       amount,
       interval: 'monthly',
-      currency: 'USD',
+      currency: 'NGN',
       send_invoices: true,
       send_sms: false
     })
@@ -27,16 +27,16 @@ async function createPlan(name, amount) {
 
 (async () => {
   try {
-    console.log('Creating USD monthly plans in the Paystack mode matching your supplied key...');
-    const pro = await createPlan('Pro', 900);
-    console.log('\nPRO: $9/month | ' + pro.plan_code);
-    const agency = await createPlan('Agency', 1900);
-    console.log('AGENCY: $19/month | ' + agency.plan_code);
-    console.log('\nAdd these to Render Environment:');
+    console.log('Creating NGN monthly plans in the Paystack mode matching your supplied key...');
+    const pro = await createPlan('Pro', 1500000);
+    console.log('\\nPRO: ₦15,000/month | ' + pro.plan_code);
+    const agency = await createPlan('Agency', 3000000);
+    console.log('AGENCY: ₦30,000/month | ' + agency.plan_code);
+    console.log('\\nAdd these to Render Environment:');
     console.log('PAYSTACK_PLAN_PRO_CODE=' + pro.plan_code);
     console.log('PAYSTACK_PLAN_AGENCY_CODE=' + agency.plan_code);
-    console.log('PAYSTACK_CURRENCY=USD');
-    console.log('\nUse a TEST secret key only. Never commit or share it.');
+    console.log('PAYSTACK_CURRENCY=NGN');
+    console.log('\\nUse a TEST secret key only. Never commit or share it.');
   } catch (error) {
     console.error(error.message);
     process.exit(1);
