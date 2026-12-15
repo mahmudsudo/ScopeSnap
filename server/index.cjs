@@ -1,174 +1,37 @@
-const express = require('express');
-const cors = require('cors');
-const path = require('path');
-const crypto = require('crypto');
-const OpenAI = require('openai');
+const express=require('express'),cors=require('cors'),path=require('path'),crypto=require('crypto'),OpenAI=require('openai'),bcrypt=require('bcryptjs'),{Pool}=require('pg'),rateLimit=require('express-rate-limit');
 require('dotenv').config();
-
-const app = express();
-const port = process.env.PORT || 8787;
-
-app.use(cors());
-app.use(express.json({
-  limit: '1mb',
-  verify: (req, _res, buffer) => {
-    req.rawBody = Buffer.from(buffer);
-  }
-}));
-
-function sample(x) {
-  const total = Number(x.budget) > 0 ? Number(x.budget) : 1800;
-  const currency = x.currency || 'USD';
-  const website = x.brief.toLowerCase().includes('website');
-  const names = ['Discovery & planning', 'Design & direction', 'Build & review', 'Launch & handover'];
-  const weights = [.2, .3, .35, .15];
-  const milestones = names.map((name, i) => ({
-    name,
-    description: ['Confirm requirements and delivery plan.', 'Create and review design direction.', 'Implement agreed scope and feedback.', 'Complete QA and hand over deliverables.'][i],
-    amount: Math.round(total * weights[i]),
-    timing: ['Week 1', 'Week 2', 'Week 3', 'Final week'][i]
-  }));
-  milestones[3].amount += total - milestones.reduce((s, m) => s + m.amount, 0);
-  return {
-    title: website ? 'Website Design & Development Proposal' : 'Project Proposal',
-    summary: 'A focused engagement to deliver the outcomes in the project brief, with clear milestones, agreed deliverables and review points.',
-    clientName: x.clientName || 'Your client',
-    providerName: x.providerName || 'Your business',
-    currency,
-    total,
-    duration: '3–4 weeks',
-    deliverables: website
-      ? ['Discovery and sitemap', 'Responsive website design', 'Website development and requested functionality', 'Mobile and cross-browser QA', 'Launch support and handover']
-      : ['Discovery and kickoff', 'Requirements and delivery plan', 'Design and implementation', 'Quality assurance and revisions', 'Final handover'],
-    exclusions: ['Third-party subscriptions, hosting and domain costs', 'Work not listed in the agreed deliverables', 'Ongoing support beyond handover'],
-    milestones,
-    terms: ['A kickoff payment is required before work begins.', 'The client provides required content and feedback on schedule.', 'Two consolidated revision rounds are included.', 'Out-of-scope changes are estimated separately.'],
-    nextSteps: ['Review and confirm scope and timeline.', 'Approve the proposal and arrange kickoff payment.', 'Share required assets, content and access.']
-  };
-}
-
-app.get('/api/health', (_q, r) => r.json({
-  ok: true,
-  service: 'scopesnap-api',
-  aiConfigured: !!process.env.OPENAI_API_KEY,
-  paymentsConfigured: !!process.env.PAYSTACK_SECRET_KEY
-}));
-
-app.post('/api/generate', async (req, res) => {
-  const { brief, clientName = '', providerName = '', currency = 'USD', budget = '', tone = 'Confident and professional' } = req.body || {};
-  if (typeof brief !== 'string' || brief.trim().length < 25) return res.status(400).json({ error: 'Please provide a project brief with at least 25 characters.' });
-  if (brief.length > 12000) return res.status(400).json({ error: 'Please keep the brief under 12,000 characters.' });
-  const input = { brief: brief.trim(), clientName: String(clientName).slice(0, 120), providerName: String(providerName).slice(0, 120), currency, budget, tone };
-  if (!process.env.OPENAI_API_KEY) {
-    if (process.env.DEMO_MODE === 'true') return res.json({ proposal: sample(input), demo: true });
-    return res.status(503).json({ error: 'AI generation is not configured. Add OPENAI_API_KEY in Render environment variables.' });
-  }
-  try {
-    const ai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY, baseURL: process.env.OPENAI_BASE_URL || undefined });
-    const result = await ai.chat.completions.create({
-      model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-      temperature: .4,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: 'Create a commercially sensible freelance project proposal. Return JSON with title,summary,clientName,providerName,currency,total(number),duration,deliverables(string[]),exclusions(string[]),milestones(array of {name,description,amount(number),timing}),terms(string[]),nextSteps(string[]). Pricing is a suggested draft, not market validated. Milestone amounts must add exactly to total. Never invent credentials or guarantees.' },
-        { role: 'user', content: JSON.stringify({ ...input, instruction: 'Write in a ' + tone + ' tone. Suggested budget ' + budget + ' ' + currency + '.' }) }
-      ]
-    });
-    const raw = result.choices[0]?.message?.content;
-    if (!raw) throw Error('Empty AI response');
-    const proposal = JSON.parse(raw);
-    for (const key of ['title', 'summary', 'deliverables', 'exclusions', 'milestones', 'terms', 'nextSteps']) {
-      if (proposal[key] == null) throw Error('Incomplete AI response');
-    }
-    proposal.clientName = proposal.clientName || input.clientName || 'Your client';
-    proposal.providerName = proposal.providerName || input.providerName || 'Your business';
-    proposal.currency = proposal.currency || currency;
-    res.json({ proposal, demo: false });
-  } catch (e) {
-    console.error('AI generation failed', e.message);
-    res.status(502).json({ error: 'Proposal generation failed. Check AI provider settings and try again.' });
-  }
-});
-
-async function paystackRequest(endpoint, options = {}) {
-  const secret = process.env.PAYSTACK_SECRET_KEY;
-  if (!secret) throw new Error('Paystack is not configured. Add PAYSTACK_SECRET_KEY in Render.');
-  const response = await fetch('https://api.paystack.co' + endpoint, {
-    ...options,
-    headers: {
-      Authorization: 'Bearer ' + secret,
-      'Content-Type': 'application/json',
-      ...(options.headers || {})
-    }
-  });
-  const result = await response.json();
-  if (!response.ok || !result.status) throw new Error(result.message || 'Paystack request failed');
-  return result.data;
-}
-
-const paidPlans = {
-  pro: process.env.PAYSTACK_PLAN_PRO_CODE,
-  agency: process.env.PAYSTACK_PLAN_AGENCY_CODE
-};
-
-app.post('/api/checkout', async (req, res) => {
-  const plan = String(req.body?.plan || '').toLowerCase();
-  const email = String(req.body?.email || '').trim().toLowerCase();
-  if (!['pro', 'agency'].includes(plan)) return res.status(400).json({ error: 'Choose the Pro or Agency plan. Starter is free.' });
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Enter a valid email address.' });
-  if (!paidPlans[plan]) return res.status(503).json({ error: 'The ' + plan + ' subscription plan has not been configured in Paystack yet.' });
-  try {
-    const appUrl = (process.env.APP_URL || '').replace(/\/$/, '');
-    if (!appUrl.startsWith('https://')) return res.status(503).json({ error: 'Set APP_URL to the public HTTPS ScopeSnap address in Render.' });
-    const data = await paystackRequest('/transaction/initialize', {
-      method: 'POST',
-      body: JSON.stringify({
-        email,
-        plan: paidPlans[plan],
-        callback_url: appUrl + '/?payment=callback',
-        metadata: { product: 'ScopeSnap', plan }
-      })
-    });
-    res.json({ url: data.authorization_url, reference: data.reference });
-  } catch (error) {
-    console.error('Paystack checkout initialization failed:', error.message);
-    res.status(502).json({ error: 'Could not start checkout. Check Paystack test configuration and plan codes.' });
-  }
-});
-
-app.get('/api/paystack/verify', async (req, res) => {
-  const reference = String(req.query.reference || '');
-  if (!/^[a-zA-Z0-9.=-]{8,100}$/.test(reference)) return res.status(400).json({ error: 'Invalid payment reference.' });
-  try {
-    const data = await paystackRequest('/transaction/verify/' + encodeURIComponent(reference));
-    const expectedCurrency = process.env.PAYSTACK_CURRENCY || 'NGN';
-    if (data.status !== 'success' || data.currency !== expectedCurrency || data.metadata?.product !== 'ScopeSnap') {
-      return res.status(400).json({ verified: false, error: 'Payment could not be verified for ScopeSnap.' });
-    }
-    res.json({ verified: true, status: data.status, reference: data.reference, plan: data.metadata?.plan || null, amount: data.amount, currency: data.currency, customerEmail: data.customer?.email || null });
-  } catch (error) {
-    console.error('Paystack verification failed:', error.message);
-    res.status(502).json({ verified: false, error: 'Unable to verify payment right now.' });
-  }
-});
-
-app.post('/api/paystack/webhook', (req, res) => {
-  const secret = process.env.PAYSTACK_SECRET_KEY;
-  const signature = req.headers['x-paystack-signature'];
-  if (!secret || !signature || !req.rawBody) return res.sendStatus(401);
-  const expected = crypto.createHmac('sha512', secret).update(req.rawBody).digest('hex');
-  const supplied = Buffer.from(String(signature), 'utf8');
-  const calculated = Buffer.from(expected, 'utf8');
-  if (supplied.length !== calculated.length || !crypto.timingSafeEqual(supplied, calculated)) return res.sendStatus(401);
-
-  const event = req.body?.event;
-  if (event === 'charge.success' || event === 'subscription.create' || event === 'invoice.payment_failed' || event === 'subscription.disable' || event === 'subscription.not_renew') {
-    console.log('Verified Paystack event:', event);
-  }
-  // Acknowledge only after signature validation. Account entitlements require user authentication and persistent storage.
-  return res.sendStatus(200);
-});
-
-app.use(express.static(path.join(__dirname, '..', 'dist')));
-app.get('*', (req, res, next) => req.path.startsWith('/api/') ? next() : res.sendFile(path.join(__dirname, '..', 'dist', 'index.html')));
-app.listen(port, () => console.log('ScopeSnap listening on ' + port));
+const app=express(),port=process.env.PORT||8787,secret=process.env.SESSION_SECRET||'',cookie='scopesnap_session';
+const pool=process.env.DATABASE_URL?new Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.DATABASE_SSL==='false'?false:(process.env.NODE_ENV==='production'?{rejectUnauthorized:false}:undefined)}):null;
+const plans={starter:5,pro:100,agency:500},paid={pro:process.env.PAYSTACK_PLAN_PRO_CODE,agency:process.env.PAYSTACK_PLAN_AGENCY_CODE};
+app.set('trust proxy',1);app.use(cors({origin:process.env.APP_URL?process.env.APP_URL.replace(/\/$/,''):true,credentials:true}));
+app.use(express.json({limit:'1mb',verify:(q,r,b)=>{q.rawBody=Buffer.from(b)}}));
+app.use('/api/auth',rateLimit({windowMs:900000,limit:20,standardHeaders:true,legacyHeaders:false}));
+app.use('/api/checkout',rateLimit({windowMs:900000,limit:10,standardHeaders:true,legacyHeaders:false}));
+async function init(){if(!pool)return;await pool.query(`
+CREATE TABLE IF NOT EXISTS users(id BIGSERIAL PRIMARY KEY,email TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW());
+CREATE TABLE IF NOT EXISTS subscriptions(id BIGSERIAL PRIMARY KEY,user_id BIGINT UNIQUE REFERENCES users(id) ON DELETE CASCADE,plan TEXT NOT NULL CHECK(plan IN('starter','pro','agency')),status TEXT NOT NULL DEFAULT 'inactive',paystack_customer_code TEXT,paystack_subscription_code TEXT,paystack_email_token TEXT,last_reference TEXT UNIQUE,current_period_end TIMESTAMPTZ,updated_at TIMESTAMPTZ DEFAULT NOW());
+CREATE TABLE IF NOT EXISTS webhook_events(id BIGSERIAL PRIMARY KEY,event_key TEXT UNIQUE NOT NULL,event_type TEXT NOT NULL,received_at TIMESTAMPTZ DEFAULT NOW());
+CREATE TABLE IF NOT EXISTS usage_monthly(user_id BIGINT REFERENCES users(id) ON DELETE CASCADE,month DATE,generation_count INTEGER DEFAULT 0,PRIMARY KEY(user_id,month));
+`)}
+const month=()=>new Date(new Date().toISOString().slice(0,7)+'-01');
+function token(u){const p=Buffer.from(JSON.stringify({sub:String(u.id),exp:Math.floor(Date.now()/1000)+604800})).toString('base64url');return p+'.'+crypto.createHmac('sha256',secret).update(p).digest('base64url')}
+function session(req){if(!secret||secret.length<32)return null;const t=(req.headers.cookie||'').split('; ').find(x=>x.startsWith(cookie+'='))?.slice(cookie.length+1);if(!t)return null;const [p,s]=t.split('.');if(!p||!s)return null;const a=crypto.createHmac('sha256',secret).update(p).digest(),b=Buffer.from(s,'base64url');if(a.length!==b.length||!crypto.timingSafeEqual(a,b))return null;try{const d=JSON.parse(Buffer.from(p,'base64url'));return d.exp>Date.now()/1000?d:null}catch{return null}}
+function setCookie(res,u){res.setHeader('Set-Cookie',cookie+'='+token(u)+'; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800'+(process.env.NODE_ENV==='production'?'; Secure':''))}
+function clearCookie(res){res.setHeader('Set-Cookie',cookie+'=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0'+(process.env.NODE_ENV==='production'?'; Secure':''))}
+function db(req,res,next){if(!pool)return res.status(503).json({error:'Add DATABASE_URL to Render to enable accounts.'});if(secret.length<32)return res.status(503).json({error:'Add a SESSION_SECRET of at least 32 characters to Render.'});next()}
+async function auth(req,res,next){try{const s=session(req);if(!s)return res.status(401).json({error:'Please sign in to continue.'});const q=await pool.query('SELECT id,email FROM users WHERE id=$1',[s.sub]);if(!q.rowCount)return res.status(401).json({error:'Account not found. Sign in again.'});req.user=q.rows[0];next()}catch(e){next(e)}}
+const wrap=f=>(q,r,n)=>Promise.resolve(f(q,r,n)).catch(n);
+async function account(id){const [s,u]=await Promise.all([pool.query('SELECT plan,status,current_period_end FROM subscriptions WHERE user_id=$1',[id]),pool.query('SELECT generation_count FROM usage_monthly WHERE user_id=$1 AND month=$2',[id,month()])]);const row=s.rows[0]||{plan:'starter',status:'active'};const active=['pro','agency'].includes(row.plan)&&row.status==='active'&&(!row.current_period_end||new Date(row.current_period_end)>new Date());const plan=active?row.plan:'starter';return{plan,status:active?'active':row.status,usage:u.rows[0]?.generation_count||0,limit:plans[plan],currentPeriodEnd:row.current_period_end||null}}
+app.get('/api/health',wrap(async(q,r)=>{let ok=false;if(pool){await pool.query('SELECT 1');ok=true}r.json({ok:true,service:'scopesnap-api',databaseConfigured:ok,accountsConfigured:ok&&secret.length>=32,aiConfigured:!!process.env.OPENAI_API_KEY,paymentsConfigured:!!process.env.PAYSTACK_SECRET_KEY})}));
+app.post('/api/auth/register',db,wrap(async(q,r)=>{const email=String(q.body?.email||'').trim().toLowerCase(),pw=String(q.body?.password||'');if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>254)return r.status(400).json({error:'Enter a valid email.'});if(pw.length<10||pw.length>128)return r.status(400).json({error:'Password must be 10–128 characters.'});try{const x=await pool.query('INSERT INTO users(email,password_hash) VALUES($1,$2) RETURNING id,email',[email,await bcrypt.hash(pw,12)]),u=x.rows[0];await pool.query("INSERT INTO subscriptions(user_id,plan,status) VALUES($1,'starter','active')",[u.id]);setCookie(r,u);r.status(201).json({user:u,account:await account(u.id)})}catch(e){if(e.code==='23505')return r.status(409).json({error:'Account already exists. Sign in instead.'});throw e}}));
+app.post('/api/auth/login',db,wrap(async(q,r)=>{const email=String(q.body?.email||'').trim().toLowerCase(),x=await pool.query('SELECT id,email,password_hash FROM users WHERE email=$1',[email]);if(!x.rowCount||!await bcrypt.compare(String(q.body?.password||''),x.rows[0].password_hash))return r.status(401).json({error:'Email or password is incorrect.'});const u={id:x.rows[0].id,email:x.rows[0].email};setCookie(r,u);r.json({user:u,account:await account(u.id)})}));
+app.post('/api/auth/logout',(q,r)=>{clearCookie(r);r.sendStatus(204)});
+app.get('/api/auth/me',db,auth,wrap(async(q,r)=>r.json({user:q.user,account:await account(q.user.id)})));
+function sample(x){const total=Number(x.budget)>0?Number(x.budget):1800000,currency=x.currency||'NGN',website=x.brief.toLowerCase().includes('website'),names=['Discovery & planning','Design & direction','Build & review','Launch & handover'],w=[.2,.3,.35,.15],milestones=names.map((name,i)=>({name,description:['Confirm requirements and delivery plan.','Create and review design direction.','Implement agreed scope and feedback.','Complete QA and hand over deliverables.'][i],amount:Math.round(total*w[i]),timing:['Week 1','Week 2','Week 3','Final week'][i]}));milestones[3].amount+=total-milestones.reduce((s,m)=>s+m.amount,0);return{title:website?'Website Design & Development Proposal':'Project Proposal',summary:'A focused engagement to deliver the outcomes in the project brief, with clear milestones, agreed deliverables and review points.',clientName:x.clientName||'Your client',providerName:x.providerName||'Your business',currency,total,duration:'3–4 weeks',deliverables:website?['Discovery and sitemap','Responsive website design','Website development and requested functionality','Mobile and cross-browser QA','Launch support and handover']:['Discovery and kickoff','Requirements and delivery plan','Design and implementation','Quality assurance and revisions','Final handover'],exclusions:['Third-party subscriptions, hosting and domain costs','Work not listed in the agreed deliverables','Ongoing support beyond handover'],milestones,terms:['A kickoff payment is required before work begins.','The client provides required content and feedback on schedule.','Two consolidated revision rounds are included.','Out-of-scope changes are estimated separately.'],nextSteps:['Review and confirm scope and timeline.','Approve the proposal and arrange kickoff payment.','Share required assets, content and access.']}}
+app.post('/api/generate',db,auth,wrap(async(q,r)=>{const x=q.body||{},brief=x.brief;if(typeof brief!=='string'||brief.trim().length<25)return r.status(400).json({error:'Provide a brief with at least 25 characters.'});if(brief.length>12000)return r.status(400).json({error:'Keep the brief under 12,000 characters.'});const a=await account(q.user.id);if(a.usage>=a.limit)return r.status(429).json({error:'Monthly '+a.plan+' limit reached ('+a.limit+'). Upgrade to continue.',account:a});const input={brief:brief.trim(),clientName:String(x.clientName||'').slice(0,120),providerName:String(x.providerName||'').slice(0,120),currency:x.currency||'NGN',budget:x.budget||'',tone:x.tone||'Confident and professional'};let proposal,demo=false;if(!process.env.OPENAI_API_KEY){if(process.env.DEMO_MODE!=='true')return r.status(503).json({error:'AI generation is not configured.'});proposal=sample(input);demo=true}else{const ai=new OpenAI({apiKey:process.env.OPENAI_API_KEY,baseURL:process.env.OPENAI_BASE_URL||undefined}),out=await ai.chat.completions.create({model:process.env.OPENAI_MODEL||'gpt-4o-mini',temperature:.4,response_format:{type:'json_object'},messages:[{role:'system',content:'Create a commercially sensible freelance proposal. Return JSON: title,summary,clientName,providerName,currency,total,duration,deliverables[],exclusions[],milestones[{name,description,amount,timing}],terms[],nextSteps[]. Suggested pricing is a draft. Milestone amounts must sum to total. Never invent credentials.'},{role:'user',content:JSON.stringify(input)}]}),raw=out.choices[0]?.message?.content;if(!raw)throw Error('Empty AI response');proposal=JSON.parse(raw);for(const k of ['title','summary','deliverables','exclusions','milestones','terms','nextSteps'])if(proposal[k]==null)throw Error('Incomplete AI response');proposal.clientName=proposal.clientName||input.clientName||'Your client';proposal.providerName=proposal.providerName||input.providerName||'Your business';proposal.currency=proposal.currency||input.currency}await pool.query('INSERT INTO usage_monthly(user_id,month,generation_count) VALUES($1,$2,1) ON CONFLICT(user_id,month) DO UPDATE SET generation_count=usage_monthly.generation_count+1',[q.user.id,month()]);r.json({proposal,demo,account:await account(q.user.id)})}));
+async function paystack(endpoint,options={}){if(!process.env.PAYSTACK_SECRET_KEY)throw Error('Paystack is not configured.');const response=await fetch('https://api.paystack.co'+endpoint,{...options,headers:{Authorization:'Bearer '+process.env.PAYSTACK_SECRET_KEY,'Content-Type':'application/json',...(options.headers||{})}}),data=await response.json();if(!response.ok||!data.status)throw Error(data.message||'Paystack request failed');return data.data}
+app.post('/api/checkout',db,auth,wrap(async(q,r)=>{const plan=String(q.body?.plan||'').toLowerCase();if(!['pro','agency'].includes(plan))return r.status(400).json({error:'Choose Pro or Agency.'});if(!paid[plan])return r.status(503).json({error:'Paystack plan code missing in Render.'});const url=(process.env.APP_URL||'').replace(/\/$/,'');if(!url.startsWith('https://'))return r.status(503).json({error:'Set APP_URL to the deployed HTTPS URL.'});const d=await paystack('/transaction/initialize',{method:'POST',body:JSON.stringify({email:q.user.email,plan:paid[plan],callback_url:url+'/?payment=callback',metadata:{product:'ScopeSnap',plan,user_id:String(q.user.id)}})});r.json({url:d.authorization_url,reference:d.reference})}));
+app.get('/api/paystack/verify',db,auth,wrap(async(q,r)=>{const ref=String(q.query.reference||'');if(!/^[a-zA-Z0-9.=-]{8,100}$/.test(ref))return r.status(400).json({error:'Invalid reference.'});const d=await paystack('/transaction/verify/'+encodeURIComponent(ref)),plan=d.metadata?.plan;if(d.status!=='success'||d.currency!==(process.env.PAYSTACK_CURRENCY||'NGN')||d.metadata?.product!=='ScopeSnap'||String(d.metadata?.user_id)!==String(q.user.id)||String(d.customer?.email||'').toLowerCase()!==q.user.email||!['pro','agency'].includes(plan))return r.status(400).json({verified:false,error:'Payment could not be verified for this account.'});await pool.query("INSERT INTO subscriptions(user_id,plan,status,last_reference,updated_at) VALUES($1,$2,'active',$3,NOW()) ON CONFLICT(user_id) DO UPDATE SET plan=EXCLUDED.plan,status='active',last_reference=EXCLUDED.last_reference,updated_at=NOW()",[q.user.id,plan,d.reference]);r.json({verified:true,plan,account:await account(q.user.id)})}));
+app.post('/api/paystack/webhook',wrap(async(q,r)=>{const sig=q.headers['x-paystack-signature'],key=process.env.PAYSTACK_SECRET_KEY;if(!key||!sig||!q.rawBody)return r.sendStatus(401);const expected=crypto.createHmac('sha512',key).update(q.rawBody).digest('hex'),a=Buffer.from(expected),b=Buffer.from(String(sig));if(a.length!==b.length||!crypto.timingSafeEqual(a,b))return r.sendStatus(401);if(!pool)return r.sendStatus(503);const e=q.body?.event,d=q.body?.data||{},eventKey=String(d.id||d.reference||d.subscription_code||crypto.createHash('sha256').update(q.rawBody).digest('hex'))+':'+e,c=await pool.connect();try{await c.query('BEGIN');const ins=await c.query('INSERT INTO webhook_events(event_key,event_type) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING id',[eventKey,String(e)]);if(!ins.rowCount){await c.query('COMMIT');return r.sendStatus(200)}const email=String(d.customer?.email||d.subscription?.customer?.email||'').toLowerCase();if(email){const u=await c.query('SELECT id FROM users WHERE email=$1',[email]);if(u.rowCount){const id=u.rows[0].id,code=d.plan?.plan_code||d.subscription?.plan?.plan_code,plan=code===paid.pro?'pro':code===paid.agency?'agency':d.metadata?.plan;if(e==='charge.success'&&d.metadata?.product==='ScopeSnap'&&['pro','agency'].includes(plan)&&(!d.metadata.user_id||String(d.metadata.user_id)===String(id)))await c.query("INSERT INTO subscriptions(user_id,plan,status,last_reference,paystack_customer_code,updated_at) VALUES($1,$2,'active',$3,$4,NOW()) ON CONFLICT(user_id) DO UPDATE SET plan=EXCLUDED.plan,status='active',last_reference=EXCLUDED.last_reference,updated_at=NOW()",[id,plan,d.reference||null,d.customer?.customer_code||null]);if(e==='subscription.create'&&['pro','agency'].includes(plan))await c.query("INSERT INTO subscriptions(user_id,plan,status,paystack_customer_code,paystack_subscription_code,paystack_email_token,updated_at) VALUES($1,$2,'active',$3,$4,$5,NOW()) ON CONFLICT(user_id) DO UPDATE SET plan=EXCLUDED.plan,status='active',paystack_subscription_code=EXCLUDED.paystack_subscription_code,paystack_email_token=EXCLUDED.paystack_email_token,updated_at=NOW()",[id,plan,d.customer?.customer_code||null,d.subscription_code||null,d.email_token||null]);if(['invoice.payment_failed','subscription.disable','subscription.not_renew'].includes(e))await c.query('UPDATE subscriptions SET status=$2,updated_at=NOW() WHERE user_id=$1',[id,e==='invoice.payment_failed'?'past_due':e==='subscription.disable'?'disabled':'non_renewing'])}}await c.query('COMMIT');r.sendStatus(200)}catch(err){await c.query('ROLLBACK');throw err}finally{c.release()}}));
+app.use(express.static(path.join(__dirname,'..','dist')));app.get('*',(q,r,n)=>q.path.startsWith('/api/')?n():r.sendFile(path.join(__dirname,'..','dist','index.html')));app.use((e,q,r,n)=>{console.error(e);r.status(500).json({error:'Unexpected server error.'})});
+init().then(()=>app.listen(port,()=>console.log('ScopeSnap listening on '+port))).catch(e=>{console.error('Database init failed',e);process.exit(1)});

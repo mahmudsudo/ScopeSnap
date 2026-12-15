@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS users(id BIGSERIAL PRIMARY KEY,email TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW());
+CREATE TABLE IF NOT EXISTS subscriptions(id BIGSERIAL PRIMARY KEY,user_id BIGINT UNIQUE REFERENCES users(id) ON DELETE CASCADE,plan TEXT NOT NULL CHECK(plan IN('starter','pro','agency')),status TEXT NOT NULL DEFAULT 'inactive',paystack_customer_code TEXT,paystack_subscription_code TEXT,paystack_email_token TEXT,last_reference TEXT UNIQUE,current_period_end TIMESTAMPTZ,updated_at TIMESTAMPTZ DEFAULT NOW());
+CREATE TABLE IF NOT EXISTS webhook_events(id BIGSERIAL PRIMARY KEY,event_key TEXT UNIQUE NOT NULL,event_type TEXT NOT NULL,received_at TIMESTAMPTZ DEFAULT NOW());
+CREATE TABLE IF NOT EXISTS usage_monthly(user_id BIGINT REFERENCES users(id) ON DELETE CASCADE,month DATE,generation_count INTEGER DEFAULT 0,PRIMARY KEY(user_id,month));
