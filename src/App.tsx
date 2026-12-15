@@ -2,10 +2,10 @@ import {useState} from 'react';
 import {ArrowRight,Check,Download,FileText,LoaderCircle,Sparkles} from 'lucide-react';
 type Milestone={name:string;description:string;amount:number;timing:string};
 type Proposal={title:string;summary:string;clientName:string;providerName:string;currency:string;total:number;duration:string;deliverables:string[];exclusions:string[];milestones:Milestone[];terms:string[];nextSteps:string[]};
-const money=(n:number,c:string)=>new Intl.NumberFormat('en-US',{style:'currency',currency:c||'USD',maximumFractionDigits:0}).format(n||0);
+const money=(n:number,c:string)=>new Intl.NumberFormat('en-NG',{style:'currency',currency:c||'NGN',maximumFractionDigits:0}).format(n||0);
 export default function App(){
  const [brief,setBrief]=useState('We need a five-page website for a small accounting firm. It should explain our services, introduce the team, include a contact form and work well on mobile. Launch in about four weeks.');
- const [client,setClient]=useState(''),[provider,setProvider]=useState(''),[budget,setBudget]=useState('1800'),[currency,setCurrency]=useState('USD'),[tone,setTone]=useState('Confident and professional');
+ const [client,setClient]=useState(''),[provider,setProvider]=useState(''),[budget,setBudget]=useState('1800000'),[currency,setCurrency]=useState('NGN'),[tone,setTone]=useState('Confident and professional');
  const [proposal,setProposal]=useState<Proposal|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[demo,setDemo]=useState(false);
  async function generate(){setBusy(true);setError('');try{const response=await fetch('/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({brief,clientName:client,providerName:provider,budget,currency,tone})});const data=await response.json();if(!response.ok)throw new Error(data.error||'Could not generate proposal');setProposal(data.proposal);setDemo(Boolean(data.demo));}catch(e){setError(e instanceof Error?e.message:'Unexpected error');}finally{setBusy(false);}}
  return <div className="shell"><header><a className="brand" href="#"><span className="mark"><FileText/></span>scope<span>snap</span></a><a href="#how">How it works</a><a href="mailto:hello@scopesnap.app">Contact</a></header>
