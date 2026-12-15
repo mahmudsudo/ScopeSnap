@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "concurrently \"vite\" \"node server/index.cjs\"",
     "build": "tsc -b && vite build",
-    "start": "npm start",
+    "start": "node server/index.cjs",
     "paystack:create-plans": "node scripts/create-paystack-plans.cjs"
   },
   "dependencies": {
